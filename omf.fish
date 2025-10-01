@@ -30,7 +30,7 @@ source $OMF_PATH/init.fish
 alias kill_tcp='fuser -k 8069/tcp'
 
 function refresh_db --description "Refreshes selected database refresh_db <db_name>"
-#	psql $argv[1] < ~/ODOO/scripts/clean_database_v12.sql
+#	psql $argv[1] < ~/ODOO/scripts/clean_database_v12.ipconfig
 	odev clean $argv[1]
 end
 

@@ -4,7 +4,6 @@ from colorama import Style, Fore
 from pygit2 import Repository
 import configparser
 import pandas as pd
-import threading
 import hashlib
 import signal
 import sys
@@ -28,6 +27,7 @@ is_shell = os.environ.get('SHELL')
 warning = os.environ.get('WARNING')
 odoo_path = os.environ.get('ODOO_PATH')
 version = os.environ.get('VERSION')
+check_version = os.environ.get('CHECK_VERSION', True)
 envs = os.environ.get('ENVS')
 github_path = os.environ.get('GITHUB') or os.environ.get('GITHUB_PATH') or ''
 additional_args = os.environ.get('ARGS', '')
@@ -122,10 +122,12 @@ if db_name:
 arg = '-u'
 if install and install == 'True':
     arg = '-i'
+elif module == 'False':
+    arg = ''
 
 if module and module != 'False':
     command += [arg, module]
-elif not module or module != 'NONE':
+elif not module:
     command += [arg, modules]
 
 if dev:
@@ -146,65 +148,35 @@ def colored(text, color, attrs=None):
     return final
 
 print('\r\n')
-buffer_line = ''.join(
-    ['#' for c in '#### RUNNING COMMAND:     ' + ' '.join(command)])
-text1 = colored(buffer_line, 'yellow')
-print(text1)
-text2 = colored('#### RUNNING COMMAND:     ', 'yellow') + colored(''.join(p + ' ' for p in command), 'green',
-                                                                  attrs=['bold'])
-print(text2)
-text3 = colored(buffer_line, 'yellow')
-print(text3)
+buffer_line = ''.join(['#' for c in '#### RUNNING COMMAND:     ' + ' '.join(command)])
 
-text = colored('#### CONFIG   : ', 'yellow') + colored(config, 'green', attrs=['bold']) + colored(
-    '   -----  USING BUFFER:  ' + tmp_cfg, 'white', attrs=['concealed', 'dark'])
+print(colored(buffer_line, 'yellow'))
+print(colored('#### RUNNING COMMAND:     ', 'yellow') + colored(''.join(p + ' ' for p in command), 'green', attrs=['bold']))
+print(colored(buffer_line, 'yellow'))
+
+text = colored('#### CONFIG   : ', 'yellow') + colored(config, 'green', attrs=['bold']) + \
+        colored('   -----  USING BUFFER:  ' + tmp_cfg, 'white', attrs=['concealed', 'dark'])
 print(text)
+
 if db_name:
-    text = colored('#### DATABASE : ', 'yellow') + \
-        colored(db_name, 'green', attrs=['bold'])
+    text = colored('#### DATABASE : ', 'yellow') + colored(db_name, 'green', attrs=['bold'])
     print(text)
+
 if module:
-    text = colored('#### MODULE   : ', 'yellow') + \
-        colored(module, 'green', attrs=['bold'])
+    text = colored('#### MODULE   : ', 'yellow') + colored(module, 'green', attrs=['bold'])
     print(text)
+
 if install and install == 'True':
-    text = colored('#### INSTALL  : ', 'yellow') + \
-        colored("YES", 'green', attrs=['bold'])
+    text = colored('#### INSTALL  : ', 'yellow') + colored("YES", 'green', attrs=['bold'])
     print(text)
+
 if dev:
-    text = colored('#### DEV      : ', 'yellow') + \
-        colored(dev, 'green', attrs=['bold'])
+    text = colored('#### DEV      : ', 'yellow') + colored(dev, 'green', attrs=['bold'])
     print(text)
 
 info = sys.version_info
-text = colored('#### PYTHON   : ', 'yellow') + colored("%s.%s.%s" % (info[0], info[1], info[2]), 'green',
-                                                       attrs=['bold'])
-print(text)
-print('\r\n')
-
-
-def printwarning():
-    if warned:
-        return
-    t = threading.Timer(60.0, printwarning)
-    t.daemon = True
-    t.start()
-    text = colored(
-        "Warning: you are running odoo with the following parameters: ", 'green')
-    if db_name:
-        text += colored(' DB: ' + db_name + ' ', 'red',
-                        'on_blue', attrs=['bold']) + ' '
-    if module:
-        text += colored(' MODULE: ' + module + ' ', 'red',
-                        'on_blue', attrs=['bold']) + ' '
-    if install and install == 'True':
-        text += colored(' INSTALL: YES ', 'red',
-                        'on_yellow', attrs=['bold']) + ' '
-    if dev:
-        text += colored(' DEV: ' + dev + ' ', 'red',
-                        'on_blue', attrs=['bold']) + ' '
-    print(text)
-
+text = colored('#### PYTHON   : ', 'yellow') + colored("%s.%s.%s" % (info[0], info[1], info[2]), 'green', attrs=['bold'])
+print(text + '\r\n')
 
 class GracefulKiller:
     kill_now = False
@@ -216,13 +188,53 @@ class GracefulKiller:
     def exit_gracefully(self, *args):
         self.kill_now = True
 
+def switch_branch(odoo_path, version, test_db, db_name):
+    # Example check to see if we're on a different branch:
+    current_branch = str(Repository(odoo_path).head.shorthand)
+    if version and str(version) != current_branch:
+        # Prompt user for confirmation:
+        confirmation = input(colored(
+            f"You are about to switch from branch '{current_branch}' to '{version}'. Proceed? (y/n): ",
+            'yellow'
+        ))
+
+        # If the response is NOT 'y', abort:
+        if confirmation.lower().strip() != 'y':
+            print(colored("Aborted branch switching.", 'red'))
+            return  # or sys.exit(0) if you want to exit the script entirely
+
+        # Proceed with dropping db if test_db==True:
+        if test_db == 'True' and not os.environ.get('VERSION'):
+            db_to_drop = db_name
+            print(colored(f'Dropping db {db_to_drop}', 'yellow'))
+            with Popen(['dropdb', db_name], cwd=odoo_path,
+                       stdin=PIPE, stdout=PIPE, stderr=STDOUT) as process:
+                process.wait()
+
+        # Proceed with the branch switch:
+        cmd = [os.path.join(os.getcwd(), 'clean-change-branch.sh'), str(version)]
+        print(colored('#### Switching branches from ', 'yellow')
+              + colored(current_branch, 'green', attrs=['bold'])
+              + colored(' -> ', 'yellow')
+              + colored(str(version), 'green', attrs=['bold']))
+
+        with Popen(cmd, cwd=odoo_path, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as process:
+            while True:
+                line = process.stdout.readline().decode('utf8').rstrip()
+                if not line:
+                    break
+                print(colored(line, 'white'))
+
+    else:
+        print(colored("No branch change needed or version is not valid.", 'blue'))
+
 
 if __name__ == '__main__':
     killer = GracefulKiller()
     try:
-        if version and str(version) != str(Repository(odoo_path).head.shorthand):
+        if check_version != 'False' and (version and str(version) != str(Repository(odoo_path).head.shorthand)):
             cmd = [CWD + '/clean-change-branch.sh', str(version)]
-            if test_db == 'True':
+            if test_db == 'True' and not os.environ.get('VERSION'):
                 db_to_drop = db_name
                 with Popen(['dropdb', db_name], cwd=odoo_path, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as process:
                     print(colored(f'Dropping db {db_to_drop}', 'yellow'))
@@ -237,8 +249,10 @@ if __name__ == '__main__':
                     print(text)
                     if not line:
                         break
+
         with Popen(command, cwd=odoo_path, stdin=PIPE, stdout=PIPE, stderr=STDOUT) as process:
             in_traceback = False  # State to track if we're currently processing a traceback block
+            in_warning = False
             while not killer.kill_now:
                 stripped_line = process.stdout.readline().decode('utf8').rstrip()
                 color = 'blue' if not in_traceback else 'red'
@@ -248,10 +262,12 @@ if __name__ == '__main__':
                     color = 'blue'
                 elif ' WARNING ' in stripped_line or 'FileNotFoundError:' in stripped_line:
                     color = 'yellow'
+                    in_warning = True
                 elif ' ERROR ' in stripped_line:
                     color = 'red'
                     in_traceback = True
                 in_traceback = color == 'red'
+                in_warning = color == 'yellow'
                 text = colored(stripped_line, color)
                 print(text)
                 warned = False
