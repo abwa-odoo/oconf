@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Generate a VS Code workspace with debugpy launch config for the current Odoo project."""
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+
+def main():
+    parser = argparse.ArgumentParser(add_help=False, description=__doc__)
+    parser.add_argument("--help", action="help", help="show this help message and exit")
+    parser.add_argument("-d", "--database", help="database name (default: basename of cwd)")
+    parser.add_argument("-v", "--version", help="Odoo version dir under ~/ODOO/<version> (default: ~/ODOO/src)")
+    parser.add_argument("-h", "--hide-internal", action="store_true", dest="hide_internal",
+                        help="exclude the psae-internal addons path")
+    args = parser.parse_args()
+
+    cwd = Path.cwd()
+    home = Path.home()
+    base_dir = (home / "ODOO" / args.version) if args.version else (home / "ODOO" / "src")
+
+    dir_odoo = base_dir / "odoo"
+    dir_enterprise = base_dir / "enterprise"
+    dir_themes = base_dir / "design-themes"
+    dir_internal = home / "ODOO" / "src" / "odoo-psae" / "psae-internal"
+
+    for d in (dir_odoo, dir_enterprise, cwd):
+        if not d.is_dir():
+            print(f"codoo: missing folder: {d}", file=sys.stderr)
+            return 1
+
+    project = cwd.name
+    db = args.database or project
+
+    addons = [
+        "${workspaceFolder:odoo}/addons",
+        "${workspaceFolder:enterprise}",
+        str(dir_themes),
+    ]
+    if not args.hide_internal:
+        addons.append(str(dir_internal))
+    addons.append("${workspaceFolder:project}")
+
+    workspace = {
+        "folders": [
+            {"path": str(cwd), "name": "project"},
+            {"path": str(dir_odoo), "name": "odoo"},
+            {"path": str(dir_enterprise), "name": "enterprise"},
+        ],
+        "settings": {
+            "python.defaultInterpreterPath": "/home/abwa/.pyenv/versions/3.12.8/bin/python",
+        },
+        "launch": {
+            "configurations": [{
+                "name": f"Odoo {db}",
+                "type": "debugpy",
+                "request": "launch",
+                "program": "${workspaceFolder:odoo}/odoo-bin",
+                "python": "/home/abwa/.pyenv/versions/3.12.8/bin/python",
+                "cwd": "${workspaceFolder:project}",
+                "args": ["-d", db, "--addons-path", ",".join(addons), "--dev", "xml"],
+                "console": "integratedTerminal",
+                "justMyCode": False,
+            }],
+        },
+    }
+
+    ws_path = Path(f"/tmp/{project}.codoo.code-workspace")
+    ws_path.write_text(json.dumps(workspace, indent=2))
+
+    editor = shutil.which("code") or shutil.which("cursor")
+    if editor is None:
+        print(f"codoo: neither 'code' nor 'cursor' on PATH. Workspace saved to {ws_path}", file=sys.stderr)
+        return 3
+
+    subprocess.run([editor, str(ws_path)])
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
